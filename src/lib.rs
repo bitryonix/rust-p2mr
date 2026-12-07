@@ -29,9 +29,10 @@ use core::fmt;
 
 use bitcoin::io::{self, Write};
 use bitcoin::taproot::{
-    LeafVersion, TaprootMerkleBranch, TAPROOT_CONTROL_MAX_NODE_COUNT, TAPROOT_CONTROL_NODE_SIZE,
-    TAPROOT_LEAF_MASK,
+    LeafVersion, TapNodeHash, TaprootMerkleBranch, TAPROOT_CONTROL_MAX_NODE_COUNT,
+    TAPROOT_CONTROL_NODE_SIZE, TAPROOT_LEAF_MASK,
 };
+use bitcoin::Script;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -119,6 +120,22 @@ impl ControlBlock {
         self.encode(&mut buf).expect("writers don't error");
         buf
     }
+
+    /// Verifies that a control block is correct proof for a given Merkle root and script.
+    ///
+    /// Only checks that script is contained inside the taptree described by Merkle root. Full
+    /// verification must also execute the script with witness data.
+    pub fn verify_p2mr_commitment(&self, merkle_root: TapNodeHash, script: &Script) -> bool {
+        // compute the script hash
+        // Initially the curr_hash is the leaf hash
+        let mut curr_hash = TapNodeHash::from_script(script, self.leaf_version);
+        // Verify the proof
+        for elem in &self.merkle_branch {
+            // Recalculate the curr hash as parent hash
+            curr_hash = TapNodeHash::from_node_hashes(curr_hash, *elem);
+        }
+        curr_hash == merkle_root
+    }
 }
 
 /// Detailed error type for P2MR control blocks.
@@ -176,8 +193,14 @@ impl std::error::Error for P2mrError {
 
 #[cfg(test)]
 mod tests {
-    use bitcoin::hashes::Hash;
-    use bitcoin::taproot::TapNodeHash;
+    use core::str::FromStr;
+
+    use bitcoin::hashes::{Hash, HashEngine};
+    use bitcoin::hex::{DisplayHex, FromHex};
+    use bitcoin::key::UntweakedPublicKey;
+    use bitcoin::secp256k1::Secp256k1;
+    use bitcoin::taproot::TaprootBuilder;
+    use bitcoin::ScriptBuf;
 
     use super::*;
 
@@ -282,6 +305,172 @@ mod tests {
                 assert_eq!(encoded, serialized);
 
                 assert_eq!(ControlBlock::decode(&serialized).unwrap(), control_block);
+            }
+        }
+    }
+
+    fn verify_p2mr_commitments(out_spk_hex: &str, script_hex: &str, control_block_hex: &str) {
+        let merkle_root = TapNodeHash::from_str(&out_spk_hex[4..]).unwrap();
+        let script = ScriptBuf::from_hex(script_hex).unwrap();
+        let control_block =
+            ControlBlock::decode(&Vec::<u8>::from_hex(control_block_hex).unwrap()).unwrap();
+        assert_eq!(control_block_hex, control_block.serialize().to_lower_hex_string());
+        assert!(control_block.verify_p2mr_commitment(merkle_root, &script));
+    }
+
+    #[test]
+    fn control_block_verify() {
+        // test vectors from the BIP-0360 construction vectors p2mr_single_leaf_script_tree,
+        // p2mr_different_version_leaves and p2mr_three_leaf_complex
+        verify_p2mr_commitments(
+            "5220c525714a7f49c28aedbbba78c005931a81c234b2f6c99a73e4d06082adc8bf2b",
+            "20b617298552a72ade070667e86ca63b8f5789a9fe8731ef91202a91c9f3459007ac",
+            "c1",
+        );
+        verify_p2mr_commitments(
+            "52206c2dc106ab816b73f9d07e3cd1ef2c8c1256f519748e0813e4edd2405d277bef",
+            "20387671353e273264c495656e27e39ba899ea8fee3bb69fb2a680e22093447d48ac",
+            "c1f224a923cd0021ab202ab139cc56802ddb92dcfc172b9212261a539df79a112a",
+        );
+        verify_p2mr_commitments(
+            "52206c2dc106ab816b73f9d07e3cd1ef2c8c1256f519748e0813e4edd2405d277bef",
+            "06424950333431",
+            "fb8ad69ec7cf41c2a4001fd1f738bf1e505ce2277acdcaa63fe4765192497f47a7",
+        );
+        verify_p2mr_commitments(
+            "5220ccbd66c6f7e8fdab47b3a486f59d28262be857f30d4773f2d5ea47f7761ce0e2",
+            "2072ea6adcf1d371dea8fba1035a09f3d24ed5a059799bae114084130ee5898e69ac",
+            "c1ffe578e9ea769027e4f5a3de40732f75a88a6353a09d767ddeb66accef85e553",
+        );
+        verify_p2mr_commitments(
+            "5220ccbd66c6f7e8fdab47b3a486f59d28262be857f30d4773f2d5ea47f7761ce0e2",
+            "202352d137f2f3ab38d1eaa976758873377fa5ebb817372c71e2c542313d4abda8ac",
+            "c19e31407bffa15fefbf5090b149d53959ecdf3f62b1246780238c24501d5ceaf62645a02e0aac1fe69d69755733a9b7621b694bb5b5cde2bbfc94066ed62b9817",
+        );
+        verify_p2mr_commitments(
+            "5220ccbd66c6f7e8fdab47b3a486f59d28262be857f30d4773f2d5ea47f7761ce0e2",
+            "207337c0dd4253cb86f2c43a2351aadd82cccb12a172cd120452b9bb8324f2186aac",
+            "c1ba982a91d4fc552163cb1c0da03676102d5b7a014304c01f0c77b2b8e888de1c2645a02e0aac1fe69d69755733a9b7621b694bb5b5cde2bbfc94066ed62b9817",
+        );
+    }
+
+    #[test]
+    fn control_block_verify_false() {
+        // The second leaf of the BIP-0360 construction vector p2mr_three_leaf_complex.
+        let merkle_root = TapNodeHash::from_str(
+            "ccbd66c6f7e8fdab47b3a486f59d28262be857f30d4773f2d5ea47f7761ce0e2",
+        )
+        .unwrap();
+        let script = ScriptBuf::from_hex(
+            "202352d137f2f3ab38d1eaa976758873377fa5ebb817372c71e2c542313d4abda8ac",
+        )
+        .unwrap();
+        let serialized = Vec::<u8>::from_hex("c19e31407bffa15fefbf5090b149d53959ecdf3f62b1246780238c24501d5ceaf62645a02e0aac1fe69d69755733a9b7621b694bb5b5cde2bbfc94066ed62b9817").unwrap();
+        let control_block = ControlBlock::decode(&serialized).unwrap();
+        assert!(control_block.verify_p2mr_commitment(merkle_root, &script));
+
+        for bit in 0..256 {
+            let mut wrong_root = merkle_root.to_byte_array();
+            wrong_root[bit / 8] ^= 1 << (bit % 8);
+            let wrong_root = TapNodeHash::from_byte_array(wrong_root);
+            assert!(!control_block.verify_p2mr_commitment(wrong_root, &script));
+        }
+        let leaf_hash = TapNodeHash::from_script(&script, LeafVersion::TapScript);
+        assert!(!control_block.verify_p2mr_commitment(leaf_hash, &script));
+        let subtree_root = TapNodeHash::from_str(
+            "ffe578e9ea769027e4f5a3de40732f75a88a6353a09d767ddeb66accef85e553",
+        )
+        .unwrap();
+        assert!(!control_block.verify_p2mr_commitment(subtree_root, &script));
+
+        for bit in 8..serialized.len() * 8 {
+            let mut wrong_path = serialized.clone();
+            wrong_path[bit / 8] ^= 1 << (bit % 8);
+            let wrong_path = ControlBlock::decode(&wrong_path).unwrap();
+            assert!(!wrong_path.verify_p2mr_commitment(merkle_root, &script));
+        }
+
+        let mut other_version = control_block.clone();
+        other_version.leaf_version = LeafVersion::from_consensus(0xfa).unwrap();
+        assert!(!other_version.verify_p2mr_commitment(merkle_root, &script));
+
+        let other_script = ScriptBuf::from_hex(
+            "207337c0dd4253cb86f2c43a2351aadd82cccb12a172cd120452b9bb8324f2186aac",
+        )
+        .unwrap();
+        assert!(!control_block.verify_p2mr_commitment(merkle_root, &other_script));
+    }
+
+    #[test]
+    fn control_block_verify_node_order() {
+        // The BIP-0360 construction vector p2mr_two_leaf_same_version, whose first leaf hash is
+        // greater than its sibling, so its sibling is hashed first.
+        let script_0 = ScriptBuf::from_hex(
+            "2044b178d64c32c4a05cc4f4d1407268f764c940d20ce97abfd44db5c3592b72fdac",
+        )
+        .unwrap();
+        let script_1 = ScriptBuf::from_hex("07546170726f6f74").unwrap();
+        let hash_0 = TapNodeHash::from_script(&script_0, LeafVersion::TapScript);
+        let hash_1 = TapNodeHash::from_script(&script_1, LeafVersion::TapScript);
+        assert!(hash_1 < hash_0);
+
+        let branch_hash = |first: TapNodeHash, second: TapNodeHash| {
+            let mut eng = TapNodeHash::engine();
+            eng.input(first.as_ref());
+            eng.input(second.as_ref());
+            TapNodeHash::from_engine(eng)
+        };
+        let merkle_root = branch_hash(hash_1, hash_0);
+        assert_eq!(
+            merkle_root.to_string(),
+            "ab179431c28d3b68fb798957faf5497d69c883c6fb1e1cd9f81483d87bac90cc"
+        );
+        let unsorted_root = branch_hash(hash_0, hash_1);
+
+        let control_block_0 = ControlBlock {
+            leaf_version: LeafVersion::TapScript,
+            merkle_branch: TaprootMerkleBranch::try_from(vec![hash_1]).unwrap(),
+        };
+        let control_block_1 = ControlBlock {
+            leaf_version: LeafVersion::TapScript,
+            merkle_branch: TaprootMerkleBranch::try_from(vec![hash_0]).unwrap(),
+        };
+        assert!(control_block_0.verify_p2mr_commitment(merkle_root, &script_0));
+        assert!(control_block_1.verify_p2mr_commitment(merkle_root, &script_1));
+        assert!(!control_block_0.verify_p2mr_commitment(unsorted_root, &script_0));
+        assert!(!control_block_1.verify_p2mr_commitment(unsorted_root, &script_1));
+    }
+
+    #[test]
+    fn control_block_verify_taproot_merkle_root() {
+        let secp = Secp256k1::verification_only();
+        let internal_key = UntweakedPublicKey::from_str(
+            "93c7378d96518a75448821c4f7c8f4bae7ce60f804d03d1f0628dd5dd0f5de51",
+        )
+        .unwrap();
+
+        // A tree of one leaf at depth 0, and a tree with a leaf at every depth from 1 to 128.
+        let one_leaf =
+            TaprootBuilder::new().add_leaf(0, ScriptBuf::from_hex("51").unwrap()).unwrap();
+        let mut every_depth = TaprootBuilder::new();
+        for depth in 1..=128 {
+            every_depth = every_depth.add_leaf(depth, ScriptBuf::from_bytes(vec![depth])).unwrap();
+        }
+        let every_depth = every_depth.add_leaf(128, ScriptBuf::from_bytes(vec![0])).unwrap();
+
+        for (builder, leaf_count) in [(one_leaf, 1), (every_depth, 129)] {
+            let tree_info = builder.finalize(&secp, internal_key).unwrap();
+            let merkle_root = tree_info.merkle_root().unwrap();
+            assert_eq!(tree_info.script_map().len(), leaf_count);
+
+            for ((script, leaf_version), merkle_branches) in tree_info.script_map() {
+                for merkle_branch in merkle_branches {
+                    let ctrl_block = ControlBlock {
+                        leaf_version: *leaf_version,
+                        merkle_branch: merkle_branch.clone(),
+                    };
+                    assert!(ctrl_block.verify_p2mr_commitment(merkle_root, script));
+                }
             }
         }
     }
