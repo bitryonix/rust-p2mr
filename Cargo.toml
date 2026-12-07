@@ -24,6 +24,7 @@ serde = { version = "1.0.103", default-features = false, features = ["derive", "
 [dev-dependencies]
 serde = { version = "1.0.103", default-features = false }
 serde_json = { version = "1.0.68", features = ["unbounded_depth"] }
+bincode = "1.3.1"
 
 [package.metadata.docs.rs]
 all-features = true
