@@ -39,6 +39,7 @@ exact_features = [
 workspace = true
 
 [workspace]
+members = ["fuzz"]
 
 [workspace.metadata]
 rbmt.version = "0.5.3"
