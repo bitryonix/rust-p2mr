@@ -23,6 +23,9 @@ pub extern crate bitcoin;
 /// Re-export the `serde` crate.
 pub extern crate serde;
 
+mod address;
+mod script;
+
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::convert::Infallible;
@@ -37,6 +40,13 @@ use bitcoin::taproot::{
 use bitcoin::{Script, ScriptBuf};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
+
+#[rustfmt::skip]                // Keep public re-exports separate.
+#[doc(inline)]
+pub use self::{
+    address::AddressExt,
+    script::{ScriptBufExt, ScriptExt, WitnessProgramExt},
+};
 
 /// P2MR control base size.
 pub const P2MR_CONTROL_BASE_SIZE: usize = 1;
