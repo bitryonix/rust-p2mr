@@ -25,6 +25,7 @@ pub extern crate serde;
 
 mod address;
 mod script;
+mod witness;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -46,6 +47,7 @@ use serde::{Deserialize, Serialize};
 pub use self::{
     address::AddressExt,
     script::{ScriptBufExt, ScriptExt, WitnessProgramExt},
+    witness::WitnessExt,
 };
 
 /// P2MR control base size.
