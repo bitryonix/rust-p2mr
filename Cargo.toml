@@ -21,6 +21,10 @@ bitcoin = { version = "0.32.6", default-features = false }
 
 serde = { version = "1.0.103", default-features = false, features = ["derive", "alloc"], optional = true }
 
+[dev-dependencies]
+serde = { version = "1.0.103", default-features = false }
+serde_json = { version = "1.0.68", features = ["unbounded_depth"] }
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
