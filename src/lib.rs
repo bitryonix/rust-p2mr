@@ -419,6 +419,9 @@ mod tests {
                 assert_eq!(control_block.encode(&mut encoded).unwrap(), control_block.size());
                 assert_eq!(encoded, serialized);
 
+                let mut short = vec![0; control_block.size() - 1];
+                assert!(control_block.encode(&mut short.as_mut_slice()).is_err());
+
                 assert_eq!(ControlBlock::decode(&serialized).unwrap(), control_block);
             }
         }
@@ -637,6 +640,55 @@ mod tests {
     }
 
     #[test]
+    fn build_huffman_tree_saturating_weights() {
+        let script_weights = [
+            (0x8000_0000, ScriptBuf::from_hex("51").unwrap()),
+            (0x8000_0000, ScriptBuf::from_hex("52").unwrap()),
+            (0xffff_fffd, ScriptBuf::from_hex("53").unwrap()),
+            (0xffff_fffe, ScriptBuf::from_hex("54").unwrap()),
+        ];
+        let tree_info = P2mrSpendInfo::with_huffman_tree(script_weights.clone()).unwrap();
+
+        /* The weights of 51 and 52 add up to more than u32::MAX, so their branch weighs u32::MAX
+         * and 53 and 54 are joined next. The resulting tree should put the scripts into a tree
+         * similar to the following:
+         *
+         *   1      __/\__
+         *         /      \
+         *        /\      /\
+         *   2   51 52  53 54
+         */
+
+        for (script, length) in &[("51", 2), ("52", 2), ("53", 2), ("54", 2)] {
+            assert_eq!(
+                *length,
+                tree_info
+                    .script_map
+                    .get(&(ScriptBuf::from_hex(script).unwrap(), LeafVersion::TapScript))
+                    .expect("Present Key")
+                    .iter()
+                    .next()
+                    .expect("Present Path")
+                    .len()
+            );
+        }
+
+        // Obtain the Merkle root
+        let merkle_root = tree_info.merkle_root();
+        assert_eq!(
+            merkle_root.to_string(),
+            "090341374d3b6413412cacb8bf8c73cead86cbc093dfb2c51a0743f72c3cc693"
+        );
+
+        // Try to create and verify a control block from each path
+        for (_weights, script) in script_weights {
+            let ver_script = (script, LeafVersion::TapScript);
+            let ctrl_block = tree_info.control_block(&ver_script).unwrap();
+            assert!(ctrl_block.verify_p2mr_commitment(merkle_root, &ver_script.0));
+        }
+    }
+
+    #[test]
     #[allow(clippy::many_single_char_names)]
     fn taptree_builder() {
         let builder = TaprootBuilder::new();
@@ -734,18 +786,25 @@ mod tests {
             assert_matches_taproot(&P2mrSpendInfo::from_node_info(node), &tap_spend_info);
         }
 
-        let script_weights = [
-            (10, script(0x51)),
-            (20, script(0x52)),
-            (20, script(0x53)),
-            (30, script(0x54)),
-            (19, script(0x55)),
+        let weight_lists = [
+            // The weights of build_huffman_tree, and a leaf of weight zero.
+            vec![
+                (10, script(0x51)),
+                (20, script(0x52)),
+                (20, script(0x53)),
+                (30, script(0x54)),
+                (19, script(0x55)),
+            ],
+            vec![(0, script(0x51)), (1, script(0x52))],
         ];
-        let tap_spend_info =
-            TaprootSpendInfo::with_huffman_tree(&secp, internal_key, script_weights.clone())
-                .unwrap();
-        let spend_info = P2mrSpendInfo::with_huffman_tree(script_weights).unwrap();
-        assert_matches_taproot(&spend_info, &tap_spend_info);
+        for script_weights in weight_lists {
+            let tap_spend_info =
+                TaprootSpendInfo::with_huffman_tree(&secp, internal_key, script_weights.clone())
+                    .unwrap();
+            let spend_info = P2mrSpendInfo::with_huffman_tree(script_weights.clone()).unwrap();
+            assert_eq!(spend_info.script_map().len(), script_weights.len());
+            assert_matches_taproot(&spend_info, &tap_spend_info);
+        }
     }
 
     fn verify_spend_info(
