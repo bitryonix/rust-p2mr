@@ -26,8 +26,7 @@ used unchanged. The library does not execute scripts and does not check whole sp
 ### Draft BIP
 
 BIP-0360 is a draft, and P2MR is not active on the Bitcoin network. This library follows BIP-0360
-version 0.13.0, the text proposed in [bitcoin/bips#2388](https://github.com/bitcoin/bips/pull/2388),
-which is not merged.
+version 0.13.0, the text merged in [bitcoin/bips#2388](https://github.com/bitcoin/bips/pull/2388).
 
 ### Anyone-can-spend outputs
 
